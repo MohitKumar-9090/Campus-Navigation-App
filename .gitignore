@@ -1,0 +1,31 @@
+# Java / Maven
+backend/target/
+*.class
+*.log
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/build/
+app/.metadata
+app/pubspec.lock
+app/android/.gradle/
+app/android/local.properties
+app/android/app/debug/
+app/android/app/profile/
+app/android/app/release/
+app/ios/Pods/
+app/ios/.symlinks/
+app/ios/Flutter/Flutter.framework
+app/ios/Flutter/Flutter.podspec
+app/ios/Flutter/ephemeral/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Attachments used for reference only
+.cloud-attachments/

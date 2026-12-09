@@ -1,0 +1,27 @@
+name: campus_navigation
+description: 3D campus navigation for Rungta International Skills University (R1 Campus), Bhilai.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  geolocator: ^13.0.1
+  http: ^1.2.2
+  provider: ^6.1.2
+  webview_flutter: ^4.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    # index.html + optional campus_r1.glb (directory entries do NOT include subfolders)
+    - assets/3d_viewer/
+    - assets/3d_viewer/vendor/three-bundle.min.js

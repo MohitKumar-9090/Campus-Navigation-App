@@ -1,0 +1,1575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+    <title>R1 Campus 3D Viewer</title>
+    <style>
+        :root {
+            --ink: #10233b;
+            --paper: rgba(255, 255, 255, 0.92);
+        }
+
+        * { box-sizing: border-box; }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #eaf2fb;
+            font-family: "Segoe UI", Roboto, system-ui, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: none;
+        }
+
+        #scene { display: block; width: 100%; height: 100%; }
+
+        #hint {
+            position: fixed;
+            left: 50%;
+            top: 12px;
+            transform: translateX(-50%);
+            padding: 6px 14px;
+            border-radius: 999px;
+            background: var(--paper);
+            color: var(--ink);
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.2px;
+            box-shadow: 0 4px 14px rgba(16, 35, 59, 0.18);
+            pointer-events: none;
+            transition: opacity 0.6s ease;
+        }
+
+        #hint.hidden { opacity: 0; }
+
+        #loader {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 12px;
+            background: #eaf2fb;
+            color: var(--ink);
+            font-size: 13px;
+            font-weight: 600;
+            z-index: 10;
+            transition: opacity 0.4s ease;
+        }
+
+        #loader.hidden { opacity: 0; pointer-events: none; }
+
+        .spinner {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            border: 3px solid rgba(16, 35, 59, 0.15);
+            border-top-color: #1565c0;
+            animation: spin 0.9s linear infinite;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        #hud {
+            position: fixed;
+            left: 50%;
+            bottom: 14px;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 8px;
+            z-index: 5;
+        }
+
+        #hud button {
+            border: 0;
+            padding: 8px 14px;
+            border-radius: 999px;
+            background: var(--paper);
+            color: var(--ink);
+            font-size: 12px;
+            font-weight: 700;
+            box-shadow: 0 4px 14px rgba(16, 35, 59, 0.18);
+        }
+
+        #hud button:active { transform: scale(0.96); }
+    </style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="hint">Drag to rotate · Pinch to zoom · Tap a building</div>
+<div id="hud">
+    <button id="btn-reset">Reset view</button>
+</div>
+<div id="loader">
+    <div class="spinner"></div>
+    <div>Loading R1 Campus…</div>
+</div>
+
+<!--
+    three.js is bundled locally (vendor/three-bundle.min.js) so the viewer works inside a
+    WebView with no internet connection. Rebuild it with tools/build_viewer_bundle.sh.
+-->
+<script src="vendor/three-bundle.min.js"></script>
+<script>
+(function () {
+    'use strict';
+
+    var loaderEl = document.getElementById('loader');
+    var hintEl = document.getElementById('hint');
+
+    function bridge(type, payload) {
+        var message = JSON.stringify(Object.assign({ type: type }, payload || {}));
+        if (window.CampusBridge && typeof window.CampusBridge.postMessage === 'function') {
+            window.CampusBridge.postMessage(message);
+        } else if (window.console) {
+            console.log('[CampusBridge]', message);
+        }
+    }
+
+    if (!window.CampusThree) {
+        loaderEl.innerHTML = '<div style="max-width:260px;text-align:center;line-height:1.4">' +
+            '3D engine bundle is missing.<br/>Run tools/build_viewer_bundle.sh and reload.</div>';
+        bridge('error', { message: 'three.js bundle missing' });
+        return;
+    }
+
+    var THREE = window.CampusThree.THREE;
+    var OrbitControls = window.CampusThree.OrbitControls;
+    var GLTFLoader = window.CampusThree.GLTFLoader;
+
+    // =====================================================================
+    // 1. Campus layout — ILLUSTRATIVE placeholder data (metres, Y is up).
+    //    Keep in sync with backend CampusSeedData; Flutter can override this
+    //    at runtime through window.setCampusLayout(json).
+    // =====================================================================
+    var DEFAULT_CAMPUS = [
+        { id: 'R1_MAIN_GATE', name: 'R1 Main Gate', category: 'ENTRANCE', x: 110, y: 0, z: 5, w: 18, d: 6, h: 6.5, kind: 'gate' },
+        { id: 'PARKING_AREA', name: 'Parking Area', category: 'PARKING', x: 150, y: 0, z: 20, w: 30, d: 20, h: 0.4, kind: 'parking' },
+        { id: 'C_BLOCK', name: 'C Block', category: 'ACADEMIC', x: 55, y: 0, z: 55, w: 30, d: 16, h: 13, kind: 'block' },
+        { id: 'A_BLOCK', name: 'A Block (Admission)', category: 'ACADEMIC', x: 100, y: 0, z: 62, w: 34, d: 18, h: 14, kind: 'block' },
+        { id: 'B_BLOCK', name: 'B Block · Auditorium', category: 'ACADEMIC', x: 145, y: 0, z: 62, w: 38, d: 20, h: 15, kind: 'block' },
+        { id: 'PHARMACY_BLOCK', name: 'Pharmacy Block', category: 'ACADEMIC', x: 175, y: 0, z: 62, w: 26, d: 16, h: 12, kind: 'block' },
+        { id: 'LIBRARY', name: 'Library', category: 'ACADEMIC', x: 120, y: 0, z: 88, w: 30, d: 20, h: 14, kind: 'block' },
+        { id: 'WORKSHOP', name: 'Workshop', category: 'ACADEMIC', x: 35, y: 0, z: 90, w: 28, d: 18, h: 9, kind: 'block' },
+        { id: 'CANTEEN', name: 'Canteen', category: 'FOOD', x: 150, y: 0, z: 98, w: 22, d: 14, h: 7, kind: 'block' },
+        { id: 'MESS', name: 'Mess', category: 'FOOD', x: 182, y: 0, z: 102, w: 24, d: 16, h: 8, kind: 'block' },
+        { id: 'JUICE_COUNTER', name: 'Juice Counter', category: 'FOOD', x: 192, y: 0, z: 102, w: 7, d: 6, h: 4, kind: 'kiosk' },
+        { id: 'CHAI_ADDA', name: 'Chai Adda', category: 'FOOD', x: 128, y: 0, z: 108, w: 9, d: 7, h: 4.2, kind: 'kiosk' },
+        { id: 'CEMENTED_STAGE', name: 'Cemented Stage', category: 'OUTDOOR', x: 108, y: 0, z: 118, w: 16, d: 10, h: 1.1, kind: 'stage' },
+        { id: 'LANDSCAPED_GARDEN', name: 'Landscaped Garden', category: 'OUTDOOR', x: 72, y: 0, z: 112, w: 46, d: 34, h: 0.3, kind: 'garden' },
+        { id: 'FOOTBALL_CRICKET_GROUND', name: 'Football / Cricket Ground', category: 'SPORTS', x: 45, y: 0, z: 147, w: 62, d: 30, h: 0.3, kind: 'field' },
+        { id: 'VOLLEYBALL_GROUND', name: 'Volleyball Ground', category: 'SPORTS', x: 20, y: 0, z: 120, w: 24, d: 13, h: 0.3, kind: 'court' },
+        { id: 'BASKETBALL_COURT', name: 'Basketball Court', category: 'SPORTS', x: 90, y: 0, z: 140, w: 28, d: 15, h: 0.3, kind: 'court' },
+        { id: 'BADMINTON_COURT', name: 'Badminton Court', category: 'SPORTS', x: 118, y: 0, z: 143, w: 18, d: 11, h: 0.3, kind: 'court' },
+        { id: 'BOYS_HOSTEL', name: 'Boys Hostel', category: 'RESIDENTIAL', x: 205, y: 0, z: 125, w: 30, d: 14, h: 18, kind: 'block' },
+        { id: 'GIRLS_HOSTEL', name: 'Girls Hostel', category: 'RESIDENTIAL', x: 228, y: 0, z: 95, w: 26, d: 14, h: 16, kind: 'block' }
+    ];
+
+    // Walkable paths drawn as ground strips: [from, to, pathType]
+    var DEFAULT_PATHS = [
+        ['R1_MAIN_GATE', 'PARKING_AREA', 'MAIN_ROAD'],
+        ['R1_MAIN_GATE', 'A_BLOCK', 'MAIN_ROAD'],
+        ['R1_MAIN_GATE', 'C_BLOCK', 'MAIN_ROAD'],
+        ['PARKING_AREA', 'A_BLOCK', 'MAIN_ROAD'],
+        ['PARKING_AREA', 'PHARMACY_BLOCK', 'MAIN_ROAD'],
+        ['A_BLOCK', 'C_BLOCK', 'PEDESTRIAN_PATH'],
+        ['A_BLOCK', 'B_BLOCK', 'PEDESTRIAN_PATH'],
+        ['A_BLOCK', 'LIBRARY', 'PEDESTRIAN_PATH'],
+        ['B_BLOCK', 'PHARMACY_BLOCK', 'PEDESTRIAN_PATH'],
+        ['B_BLOCK', 'LIBRARY', 'PEDESTRIAN_PATH'],
+        ['B_BLOCK', 'CANTEEN', 'PEDESTRIAN_PATH'],
+        ['C_BLOCK', 'WORKSHOP', 'PEDESTRIAN_PATH'],
+        ['LIBRARY', 'CHAI_ADDA', 'PEDESTRIAN_PATH'],
+        ['LIBRARY', 'CANTEEN', 'PEDESTRIAN_PATH'],
+        ['LIBRARY', 'CEMENTED_STAGE', 'PEDESTRIAN_PATH'],
+        ['CHAI_ADDA', 'CANTEEN', 'PEDESTRIAN_PATH'],
+        ['CHAI_ADDA', 'CEMENTED_STAGE', 'PEDESTRIAN_PATH'],
+        ['CANTEEN', 'MESS', 'PEDESTRIAN_PATH'],
+        ['MESS', 'JUICE_COUNTER', 'PEDESTRIAN_PATH'],
+        ['MESS', 'BOYS_HOSTEL', 'PEDESTRIAN_PATH'],
+        ['MESS', 'GIRLS_HOSTEL', 'PEDESTRIAN_PATH'],
+        ['JUICE_COUNTER', 'GIRLS_HOSTEL', 'PEDESTRIAN_PATH'],
+        ['BOYS_HOSTEL', 'GIRLS_HOSTEL', 'PEDESTRIAN_PATH'],
+        ['WORKSHOP', 'LANDSCAPED_GARDEN', 'GARDEN_PATH'],
+        ['LANDSCAPED_GARDEN', 'CEMENTED_STAGE', 'GARDEN_PATH'],
+        ['LANDSCAPED_GARDEN', 'BASKETBALL_COURT', 'GARDEN_PATH'],
+        ['LANDSCAPED_GARDEN', 'FOOTBALL_CRICKET_GROUND', 'GARDEN_PATH'],
+        ['WORKSHOP', 'FOOTBALL_CRICKET_GROUND', 'PEDESTRIAN_PATH'],
+        ['VOLLEYBALL_GROUND', 'FOOTBALL_CRICKET_GROUND', 'PEDESTRIAN_PATH'],
+        ['VOLLEYBALL_GROUND', 'LANDSCAPED_GARDEN', 'PEDESTRIAN_PATH'],
+        ['FOOTBALL_CRICKET_GROUND', 'BASKETBALL_COURT', 'PEDESTRIAN_PATH'],
+        ['BASKETBALL_COURT', 'BADMINTON_COURT', 'PEDESTRIAN_PATH'],
+        ['CEMENTED_STAGE', 'BADMINTON_COURT', 'PEDESTRIAN_PATH'],
+        ['CEMENTED_STAGE', 'BASKETBALL_COURT', 'PEDESTRIAN_PATH'],
+        ['CEMENTED_STAGE', 'CHAI_ADDA', 'PEDESTRIAN_PATH'],
+        ['WORKSHOP', 'CEMENTED_STAGE', 'SERVICE_ROAD'],
+        ['PHARMACY_BLOCK', 'MESS', 'SERVICE_ROAD'],
+        ['CANTEEN', 'BOYS_HOSTEL', 'SERVICE_ROAD']
+    ];
+
+    var CATEGORY_COLORS = {
+        ACADEMIC: 0x6f9fd8,
+        RESIDENTIAL: 0xe7a363,
+        FOOD: 0xf2c14e,
+        SPORTS: 0x7fc98a,
+        OUTDOOR: 0x9ccb86,
+        ENTRANCE: 0xb9c3d1,
+        PARKING: 0x8b96a5
+    };
+
+    // =====================================================================
+    // 2. Renderer, scene, camera, controls
+    // =====================================================================
+    var canvas = document.getElementById('scene');
+    var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    var scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xe6eff9);
+    scene.fog = new THREE.Fog(0xe6eff9, 320, 720);
+
+    var camera = new THREE.PerspectiveCamera(48, 1, 0.5, 2000);
+    camera.position.set(210, 150, 230);
+
+    var controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.65;
+    controls.zoomSpeed = 0.9;
+    controls.panSpeed = 0.8;
+    controls.minDistance = 18;
+    controls.maxDistance = 520;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.target.set(120, 4, 85);
+
+    // Lighting: soft sky light + sun with shadows
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8b6a, 1.05));
+
+    var sun = new THREE.DirectionalLight(0xfff4e0, 1.9);
+    sun.position.set(180, 260, 120);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -180;
+    sun.shadow.camera.right = 180;
+    sun.shadow.camera.top = 180;
+    sun.shadow.camera.bottom = -180;
+    sun.shadow.camera.near = 10;
+    sun.shadow.camera.far = 700;
+    sun.shadow.bias = -0.0006;
+    scene.add(sun);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.25));
+
+    // =====================================================================
+    // 3. Campus geometry containers
+    // =====================================================================
+    var campusGroup = new THREE.Group();   // everything in campus coordinates
+    var groundGroup = new THREE.Group();
+    var pathGroup = new THREE.Group();
+    var buildingGroup = new THREE.Group();
+    var labelGroup = new THREE.Group();
+    var modelRoot = null;                  // loaded campus_r1.glb (if present)
+    var routeGroup = new THREE.Group();
+    campusGroup.add(groundGroup, pathGroup, buildingGroup, labelGroup, routeGroup);
+    scene.add(campusGroup);
+
+    var placements = DEFAULT_CAMPUS.slice();
+    var placementById = {};
+    placements.forEach(function (p) { placementById[p.id] = p; });
+
+    var CAMPUS_MIN_X = 0, CAMPUS_MAX_X = 250, CAMPUS_MIN_Z = 0, CAMPUS_MAX_Z = 160;
+
+    // --- ground -----------------------------------------------------------
+    var ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(CAMPUS_MAX_X - CAMPUS_MIN_X + 70, CAMPUS_MAX_Z - CAMPUS_MIN_Z + 70),
+        new THREE.MeshStandardMaterial({ color: 0xc8dab5, roughness: 1 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(120, -0.15, 82);
+    ground.receiveShadow = true;
+    groundGroup.add(ground);
+
+    // campus boundary wall (thin outline)
+    var wallMaterial = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.95 });
+    function addWall(cx, cz, w, d) {
+        var wall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.2, d), wallMaterial);
+        wall.position.set(cx, 1.1, cz);
+        wall.castShadow = true;
+        wall.receiveShadow = true;
+        groundGroup.add(wall);
+    }
+    addWall(120, -2, 268, 2);
+    addWall(120, 166, 268, 2);
+    addWall(-12, 82, 2, 168);
+    addWall(252, 82, 2, 168);
+
+    // --- trees (garden + campus edge) ------------------------------------
+    var trunkMaterial = new THREE.MeshStandardMaterial({ color: 0x8a6242, roughness: 1 });
+    var leafMaterial = new THREE.MeshStandardMaterial({ color: 0x4f8f4a, roughness: 1 });
+    var coneGeometry = new THREE.ConeGeometry(3.2, 9, 7);
+    var trunkGeometry = new THREE.CylinderGeometry(0.5, 0.7, 4, 6);
+
+    function addTree(x, z, scale) {
+        var tree = new THREE.Group();
+        var trunk = new THREE.Mesh(trunkGeometry, trunkMaterial);
+        trunk.position.y = 2;
+        trunk.castShadow = true;
+        var leaves = new THREE.Mesh(coneGeometry, leafMaterial);
+        leaves.position.y = 7;
+        leaves.castShadow = true;
+        tree.add(trunk, leaves);
+        tree.position.set(x, 0, z);
+        var s = scale || 1;
+        tree.scale.set(s, s, s);
+        groundGroup.add(tree);
+    }
+
+    var treeSpots = [
+        [58, 100], [66, 126], [84, 100], [88, 124], [60, 118],
+        [96, 96],         [100, 127], [36, 116], [30, 132], [20, 100],
+        [160, 112], [172, 118], [196, 88], [214, 140], [236, 118],
+        [104, 44], [136, 44], [80, 34], [180, 84], [52, 72]
+    ];
+    treeSpots.forEach(function (spot) { addTree(spot[0], spot[1], 0.85 + ((spot[0] * 7 + spot[1]) % 5) * 0.06); });
+
+    // =====================================================================
+    // 4. Paths (flat strips between locations)
+    // =====================================================================
+    var PATH_STYLE = {
+        MAIN_ROAD: { width: 7, color: 0x9aa3ad },
+        PEDESTRIAN_PATH: { width: 3.4, color: 0xd8cbb3 },
+        GARDEN_PATH: { width: 2.6, color: 0xc9b48f },
+        SERVICE_ROAD: { width: 5, color: 0xa7adb5 }
+    };
+
+    function drawPath(a, b, pathType) {
+        var from = placementById[a], to = placementById[b];
+        if (!from || !to) return;
+        var style = PATH_STYLE[pathType] || PATH_STYLE.PEDESTRIAN_PATH;
+        var dx = to.x - from.x, dz = to.z - from.z;
+        var length = Math.sqrt(dx * dx + dz * dz);
+        if (length < 0.5) return;
+
+        var strip = new THREE.Mesh(
+            new THREE.PlaneGeometry(length, style.width),
+            new THREE.MeshStandardMaterial({ color: style.color, roughness: 0.95 })
+        );
+        strip.rotation.x = -Math.PI / 2;
+        strip.rotation.z = -Math.atan2(dz, dx);
+        strip.position.set((from.x + to.x) / 2, 0.04, (from.z + to.z) / 2);
+        strip.receiveShadow = true;
+        pathGroup.add(strip);
+    }
+
+    function rebuildPaths(paths) {
+        while (pathGroup.children.length) {
+            var child = pathGroup.children.pop();
+            child.geometry.dispose();
+            child.material.dispose();
+        }
+        paths.forEach(function (p) { drawPath(p[0], p[1], p[2]); });
+    }
+
+    // =====================================================================
+    // 5. Buildings / facilities (procedural fallback layout)
+    // =====================================================================
+    var pickable = [];   // meshes that respond to taps
+
+    function standardMaterial(color, roughness) {
+        return new THREE.MeshStandardMaterial({
+            color: color,
+            roughness: roughness === undefined ? 0.82 : roughness,
+            metalness: 0.06
+        });
+    }
+
+    function registerBuilding(mesh, placement) {
+        mesh.userData.locationId = placement.id;
+        mesh.userData.baseColor = mesh.material.color.getHex();
+        pickable.push(mesh);
+        return mesh;
+    }
+
+    function addBlock(p) {
+        var group = new THREE.Group();
+        var color = CATEGORY_COLORS[p.category] || 0xb0b8c4;
+        var body = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, p.d), standardMaterial(color));
+        body.position.y = p.h / 2;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        registerBuilding(body, p);
+        group.add(body);
+
+        // roof slab
+        var roof = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w + 1.6, 0.7, p.d + 1.6),
+            standardMaterial(0xf4f6f8, 0.9)
+        );
+        roof.position.y = p.h + 0.35;
+        roof.castShadow = true;
+        group.add(roof);
+
+        // window bands on the two long facades
+        if (p.h >= 8) {
+            var bandMaterial = new THREE.MeshStandardMaterial({
+                color: 0x2d4a68, roughness: 0.35, metalness: 0.45
+            });
+            var floors = Math.max(2, Math.floor(p.h / 4.2));
+            for (var f = 1; f < floors; f++) {
+                var y = (p.h / floors) * f;
+                var front = new THREE.Mesh(new THREE.BoxGeometry(p.w * 0.86, 1.5, 0.35), bandMaterial);
+                front.position.set(0, y, p.d / 2 + 0.05);
+                var back = new THREE.Mesh(new THREE.BoxGeometry(p.w * 0.86, 1.5, 0.35), bandMaterial);
+                back.position.set(0, y, -p.d / 2 - 0.05);
+                group.add(front, back);
+            }
+        }
+
+        // entrance canopy facing the campus centre (south)
+        var canopy = new THREE.Mesh(
+            new THREE.BoxGeometry(Math.min(9, p.w * 0.4), 0.5, 3),
+            standardMaterial(0xfafafa, 0.9)
+        );
+        canopy.position.set(0, 3.4, p.d / 2 + 1.4);
+        canopy.castShadow = true;
+        group.add(canopy);
+
+        var door = new THREE.Mesh(
+            new THREE.BoxGeometry(Math.min(5, p.w * 0.25), 3, 0.4),
+            new THREE.MeshStandardMaterial({ color: 0x46586b, roughness: 0.4 })
+        );
+        door.position.set(0, 1.5, p.d / 2 + 0.2);
+        group.add(door);
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addKiosk(p) {
+        var group = new THREE.Group();
+        var color = CATEGORY_COLORS[p.category] || 0xf2c14e;
+        var body = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, p.d), standardMaterial(color));
+        body.position.y = p.h / 2;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        registerBuilding(body, p);
+        group.add(body);
+
+        var awning = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w + 2.4, 0.35, p.d + 2.4),
+            standardMaterial(0xe86f5a, 0.85)
+        );
+        awning.position.y = p.h + 0.5;
+        awning.castShadow = true;
+        group.add(awning);
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addGate(p) {
+        var group = new THREE.Group();
+        var stone = standardMaterial(0xe9edf2, 0.9);
+        var left = new THREE.Mesh(new THREE.BoxGeometry(2.6, 7, 2.6), stone);
+        left.position.set(-p.w / 2, 3.5, 0);
+        var right = left.clone();
+        right.position.x = p.w / 2;
+        var beam = new THREE.Mesh(new THREE.BoxGeometry(p.w + 2.6, 1.8, 2.8), stone);
+        beam.position.y = 8;
+        var hit = new THREE.Mesh(new THREE.BoxGeometry(p.w + 2.6, 9, 3.4),
+            new THREE.MeshStandardMaterial({ visible: false }));
+        hit.position.y = 4.5;
+        [left, right, beam].forEach(function (m) {
+            m.castShadow = true;
+            m.receiveShadow = true;
+        });
+        registerBuilding(hit, p);
+        group.add(left, right, beam, hit);
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addField(p, lineColor) {
+        var group = new THREE.Group();
+        var turf = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w, 0.4, p.d),
+            standardMaterial(0x86bf72, 1)
+        );
+        turf.position.y = 0.2;
+        turf.receiveShadow = true;
+        registerBuilding(turf, p);
+        group.add(turf);
+
+        var lineMaterial = new THREE.MeshStandardMaterial({ color: lineColor || 0xffffff, roughness: 1 });
+        var outline = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.PlaneGeometry(p.w - 4, p.d - 4)),
+            new THREE.LineBasicMaterial({ color: lineColor || 0xffffff })
+        );
+        outline.rotation.x = -Math.PI / 2;
+        outline.position.y = 0.45;
+        group.add(outline);
+
+        var middle = new THREE.Mesh(new THREE.PlaneGeometry(p.w - 4, 0.5), lineMaterial);
+        middle.rotation.x = -Math.PI / 2;
+        middle.position.y = 0.45;
+        group.add(middle);
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addCourt(p) {
+        var group = new THREE.Group();
+        var surface = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w, 0.35, p.d),
+            standardMaterial(0xd98a5f, 1)
+        );
+        surface.position.y = 0.18;
+        surface.receiveShadow = true;
+        registerBuilding(surface, p);
+        group.add(surface);
+
+        var outline = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.PlaneGeometry(p.w - 2, p.d - 2)),
+            new THREE.LineBasicMaterial({ color: 0xffffff })
+        );
+        outline.rotation.x = -Math.PI / 2;
+        outline.position.y = 0.4;
+        group.add(outline);
+
+        // hoop posts for the basketball court
+        if (p.id === 'BASKETBALL_COURT') {
+            [-1, 1].forEach(function (side) {
+                var post = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.3, 0.3, 6, 8),
+                    standardMaterial(0x5b6672, 0.7)
+                );
+                post.position.set(side * (p.w / 2 - 1), 3, 0);
+                post.castShadow = true;
+                group.add(post);
+                var board = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.4, 1.6, 2.6),
+                    standardMaterial(0xf7f9fb, 0.8)
+                );
+                board.position.set(side * (p.w / 2 - 1.8), 5.4, 0);
+                group.add(board);
+            });
+        }
+
+        // net posts for badminton / volleyball
+        if (p.id === 'BADMINTON_COURT' || p.id === 'VOLLEYBALL_GROUND') {
+            var net = new THREE.Mesh(
+                new THREE.PlaneGeometry(0.2, p.d * 0.9),
+                new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.75, side: THREE.DoubleSide })
+            );
+            net.position.set(0, 1.4, 0);
+            net.rotation.y = Math.PI / 2;
+            group.add(net);
+        }
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addGarden(p) {
+        var group = new THREE.Group();
+        var lawn = new THREE.Mesh(
+            new THREE.CircleGeometry(1, 48),
+            standardMaterial(0x7db96a, 1)
+        );
+        lawn.scale.set(p.w / 2, p.d / 2, 1);
+        lawn.rotation.x = -Math.PI / 2;
+        lawn.position.y = 0.12;
+        lawn.receiveShadow = true;
+        registerBuilding(lawn, p);
+        group.add(lawn);
+
+        // walking paths inside the garden (NO parking inside the garden)
+        var pathMaterial = new THREE.MeshStandardMaterial({ color: 0xe0d2b4, roughness: 1 });
+        var ring = new THREE.Mesh(new THREE.RingGeometry(9.5, 12, 40), pathMaterial);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.18;
+        group.add(ring);
+
+        var walkA = new THREE.Mesh(new THREE.PlaneGeometry(p.w - 8, 2.6), pathMaterial);
+        walkA.rotation.x = -Math.PI / 2;
+        walkA.position.y = 0.18;
+        var walkB = new THREE.Mesh(new THREE.PlaneGeometry(2.6, p.d - 8), pathMaterial);
+        walkB.rotation.x = -Math.PI / 2;
+        walkB.position.y = 0.18;
+        group.add(walkA, walkB);
+
+        var fountain = new THREE.Mesh(
+            new THREE.CylinderGeometry(3, 3.4, 0.9, 20),
+            standardMaterial(0xdfe8ef, 0.6)
+        );
+        fountain.position.y = 0.45;
+        group.add(fountain);
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+
+        // flower beds / shrubs
+        var shrubMaterial = standardMaterial(0x5f9e4f, 1);
+        for (var i = 0; i < 10; i++) {
+            var angle = (i / 10) * Math.PI * 2;
+            var shrub = new THREE.Mesh(new THREE.SphereGeometry(1.4, 8, 6), shrubMaterial);
+            shrub.position.set(
+                p.x + Math.cos(angle) * (p.w / 2 - 6),
+                1.1,
+                p.z + Math.sin(angle) * (p.d / 2 - 5)
+            );
+            shrub.castShadow = true;
+            groundGroup.add(shrub);
+        }
+    }
+
+    function addStage(p) {
+        var group = new THREE.Group();
+        var platform = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w, p.h, p.d),
+            standardMaterial(0xd5d9de, 0.95)
+        );
+        platform.position.y = p.h / 2;
+        platform.castShadow = true;
+        platform.receiveShadow = true;
+        registerBuilding(platform, p);
+        group.add(platform);
+
+        var backdrop = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w, 5.5, 0.8),
+            standardMaterial(0xc4cbd3, 0.95)
+        );
+        backdrop.position.set(0, p.h + 2.75, -p.d / 2 + 0.4);
+        backdrop.castShadow = true;
+        group.add(backdrop);
+
+        // steps at the front (not step-free)
+        for (var s = 0; s < 3; s++) {
+            var step = new THREE.Mesh(
+                new THREE.BoxGeometry(5, 0.35, 1),
+                standardMaterial(0xdfe3e8, 0.95)
+            );
+            step.position.set(0, 0.18 + s * 0.3, p.d / 2 + 0.6 + (2 - s) * 0.9);
+            group.add(step);
+        }
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addParking(p) {
+        var group = new THREE.Group();
+        var slab = new THREE.Mesh(
+            new THREE.BoxGeometry(p.w, 0.3, p.d),
+            standardMaterial(0x77808c, 1)
+        );
+        slab.position.y = 0.15;
+        slab.receiveShadow = true;
+        registerBuilding(slab, p);
+        group.add(slab);
+
+        var stripeMaterial = new THREE.MeshStandardMaterial({ color: 0xf3f5f7, roughness: 1 });
+        for (var i = -4; i <= 4; i++) {
+            var stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.4, p.d - 6), stripeMaterial);
+            stripe.rotation.x = -Math.PI / 2;
+            stripe.position.set(i * 3, 0.32, 0);
+            group.add(stripe);
+        }
+
+        var carColors = [0xd9534f, 0x3f7fbf, 0x4a4a4a, 0xe4e6e8];
+        for (var c = 0; c < 4; c++) {
+            var car = new THREE.Mesh(
+                new THREE.BoxGeometry(2.4, 1.4, 4.4),
+                standardMaterial(carColors[c], 0.45)
+            );
+            car.position.set(-9 + c * 6, 1, (c % 2 === 0 ? -1 : 1) * 3);
+            car.castShadow = true;
+            group.add(car);
+        }
+
+        group.position.set(p.x, 0, p.z);
+        buildingGroup.add(group);
+    }
+
+    function addLabel(p) {
+        var canvasEl = document.createElement('canvas');
+        var scale = 4;
+        canvasEl.width = 256 * scale;
+        canvasEl.height = 64 * scale;
+        var ctx = canvasEl.getContext('2d');
+        var fontSize = 34 * scale;
+        ctx.font = '600 ' + fontSize + 'px "Segoe UI", Roboto, sans-serif';
+        var text = p.name;
+        var maxWidth = canvasEl.width - 20 * scale;
+        while (ctx.measureText(text).width > maxWidth && fontSize > 14) {
+            fontSize -= 2;
+            ctx.font = '600 ' + fontSize + 'px "Segoe UI", Roboto, sans-serif';
+        }
+        var textWidth = ctx.measureText(text).width;
+        var padX = 12 * scale;
+        var boxW = Math.min(canvasEl.width, textWidth + padX * 2);
+        var boxH = fontSize + 18 * scale;
+        ctx.fillStyle = 'rgba(16, 35, 59, 0.82)';
+        ctx.beginPath();
+        var r = boxH / 2;
+        var x0 = (canvasEl.width - boxW) / 2;
+        var y0 = (canvasEl.height - boxH) / 2;
+        ctx.moveTo(x0 + r, y0);
+        ctx.arcTo(x0 + boxW, y0, x0 + boxW, y0 + boxH, r);
+        ctx.arcTo(x0 + boxW, y0 + boxH, x0, y0 + boxH, r);
+        ctx.arcTo(x0, y0 + boxH, x0, y0, r);
+        ctx.arcTo(x0, y0, x0 + boxW, y0, r);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, canvasEl.width / 2, canvasEl.height / 2 + 2);
+
+        var texture = new THREE.CanvasTexture(canvasEl);
+        texture.anisotropy = 4;
+        var sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: texture, depthTest: false, transparent: true
+        }));
+        var labelHeight = 5.5;
+        sprite.scale.set(labelHeight * 4, labelHeight, 1);
+        sprite.position.set(p.x, Math.max(p.h || 0, 4) + 9, p.z);
+        sprite.userData.locationId = p.id;
+        labelGroup.add(sprite);
+    }
+
+    function buildPlacement(p) {
+        switch (p.kind) {
+            case 'gate': addGate(p); break;
+            case 'kiosk': addKiosk(p); break;
+            case 'stage': addStage(p); break;
+            case 'parking': addParking(p); break;
+            case 'garden': addGarden(p); break;
+            case 'field': addField(p); break;
+            case 'court': addCourt(p); break;
+            case 'block':
+            default: addBlock(p); break;
+        }
+        addLabel(p);
+    }
+
+    function rebuildCampus(placementsIn) {
+        while (buildingGroup.children.length) {
+            var g = buildingGroup.children.pop();
+            g.traverse(function (node) {
+                if (node.geometry) node.geometry.dispose();
+                if (node.material) {
+                    if (Array.isArray(node.material)) node.material.forEach(function (m) { m.dispose(); });
+                    else node.material.dispose();
+                }
+            });
+        }
+        while (labelGroup.children.length) {
+            var s = labelGroup.children.pop();
+            if (s.material.map) s.material.map.dispose();
+            s.material.dispose();
+        }
+        pickable = pickable.filter(function (mesh) {
+            var root = mesh;
+            while (root.parent && root.parent !== buildingGroup) root = root.parent;
+            return root.parent === buildingGroup;
+        });
+
+        placements = placementsIn.slice();
+        placementById = {};
+        placements.forEach(function (p) {
+            placementById[p.id] = p;
+            buildPlacement(p);
+        });
+    }
+
+    rebuildCampus(DEFAULT_CAMPUS);
+    rebuildPaths(DEFAULT_PATHS);
+
+    // =====================================================================
+    // 6. Optional detailed model: campus_r1.glb
+    // =====================================================================
+    var modelOffset = new THREE.Vector3(0, 0, 0);
+
+    function adoptModel(sceneRoot, source) {
+        if (modelRoot) {
+            campusGroup.remove(modelRoot);
+        }
+        modelRoot = sceneRoot;
+        modelRoot.position.copy(modelOffset);
+        modelRoot.traverse(function (node) {
+            if (node.isMesh) {
+                node.castShadow = true;
+                node.receiveShadow = true;
+                if (node.userData && node.userData.locationId) {
+                    pickable.push(node);
+                }
+            }
+        });
+        campusGroup.add(modelRoot);
+        // Keep the procedural blocks hidden by default once the real model loads.
+        buildingGroup.visible = false;
+        labelGroup.visible = true;
+        notifyModelReady(source);
+    }
+
+    function notifyModelReady(source) {
+        loaderEl.classList.add('hidden');
+        bridge('model', { source: source });
+        setTimeout(function () { hintEl.classList.add('hidden'); }, 6000);
+    }
+
+    var gltfLoader = new GLTFLoader();
+
+    gltfLoader.load(
+        'campus_r1.glb',
+        function (gltf) { adoptModel(gltf.scene, 'glb'); },
+        undefined,
+        function () {
+            console.info('[Campus] campus_r1.glb not found - using procedural R1 layout.');
+            notifyModelReady('procedural');
+        }
+    );
+
+    /** Flutter sends the bundled .glb as base64 when file:// XHR is blocked in the WebView. */
+    window.loadCampusModelBase64 = function (base64) {
+        try {
+            var binary = atob(base64);
+            var bytes = new Uint8Array(binary.length);
+            for (var i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            gltfLoader.parse(bytes.buffer, '', function (gltf) {
+                adoptModel(gltf.scene, 'glb-base64');
+            }, function (error) {
+                console.error('[Campus] base64 model parse failed', error);
+                notifyModelReady('procedural');
+            });
+            return true;
+        } catch (e) {
+            console.error('[Campus] base64 model load failed', e);
+            return false;
+        }
+    };
+
+    /** Offset the .glb so its origin matches the routing coordinates. */
+    window.setModelOffset = function (x, y, z) {
+        modelOffset.set(x || 0, y || 0, z || 0);
+        if (modelRoot) modelRoot.position.copy(modelOffset);
+    };
+
+    // =====================================================================
+    // 7. Route drawing + animated marker (called from Flutter)
+    // =====================================================================
+    var routeCurve = null;
+    var routeMarker = null;
+    var routeMarkerLight = null;
+    var routeStartPin = null;
+    var routeEndPin = null;
+    var routeProgress = 0;
+    var routeActive = false;
+    var routePausedAtEnd = 0;
+
+    function disposeGroupChildren(group) {
+        while (group.children.length) {
+            var child = group.children.pop();
+            child.traverse(function (node) {
+                if (node.geometry) node.geometry.dispose();
+                if (node.material) {
+                    if (Array.isArray(node.material)) node.material.forEach(function (m) { m.dispose(); });
+                    else node.material.dispose();
+                }
+            });
+        }
+    }
+
+    function makePin(color) {
+        var group = new THREE.Group();
+        // Tall enough to stand above the tallest block (18 m) so the endpoint
+        // stays visible when the route ends inside a building.
+        var pole = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.4, 0.4, 19, 10),
+            new THREE.MeshStandardMaterial({ color: color, emissive: color, emissiveIntensity: 0.4 })
+        );
+        pole.position.y = 9.5;
+        var head = new THREE.Mesh(
+            new THREE.SphereGeometry(2.4, 20, 16),
+            new THREE.MeshStandardMaterial({ color: color, emissive: color, emissiveIntensity: 0.65 })
+        );
+        head.position.y = 20;
+        var halo = new THREE.Mesh(
+            new THREE.RingGeometry(3.2, 4.2, 32),
+            new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+        );
+        halo.rotation.x = -Math.PI / 2;
+        halo.position.y = 0.3;
+        group.add(pole, head, halo);
+        return group;
+    }
+
+    window.renderRoute = function (waypointsJson) {
+        var waypoints;
+        try {
+            waypoints = typeof waypointsJson === 'string' ? JSON.parse(waypointsJson) : waypointsJson;
+        } catch (e) {
+            console.error('[Campus] bad waypoints JSON', e);
+            return false;
+        }
+        window.clearRoute();
+        if (!waypoints || waypoints.length < 2) {
+            console.warn('[Campus] renderRoute needs at least 2 waypoints');
+            return false;
+        }
+        console.log('[Campus] renderRoute called with ' + waypoints.length + ' waypoints');
+
+        var points = waypoints.map(function (w) {
+            return new THREE.Vector3(Number(w.x) || 0, (Number(w.y) || 0) + 2.2, Number(w.z) || 0);
+        });
+
+        // Keep the polyline above ground; add a small lift so it reads as a floating route.
+        routeCurve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.15);
+
+        var segments = Math.max(48, points.length * 28);
+        var tube = new THREE.Mesh(
+            new THREE.TubeGeometry(routeCurve, segments, 1.25, 12, false),
+            new THREE.MeshStandardMaterial({
+                color: 0xff7a1a,
+                emissive: 0xff7a1a,
+                emissiveIntensity: 1.35,
+                roughness: 0.35,
+                metalness: 0.1
+            })
+        );
+        routeGroup.add(tube);
+
+        var glow = new THREE.Mesh(
+            new THREE.TubeGeometry(routeCurve, segments, 2.1, 12, false),
+            new THREE.MeshBasicMaterial({
+                color: 0xffb066, transparent: true, opacity: 0.22,
+                blending: THREE.AdditiveBlending, depthWrite: false
+            })
+        );
+        routeGroup.add(glow);
+
+        // Waypoint dots for every intermediate campus location
+        var dotGeometry = new THREE.SphereGeometry(1.1, 14, 10);
+        var dotMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff, emissive: 0xffd9b0, emissiveIntensity: 0.6
+        });
+        points.forEach(function (point) {
+            var dot = new THREE.Mesh(dotGeometry, dotMaterial);
+            dot.position.copy(point);
+            routeGroup.add(dot);
+        });
+
+        routeStartPin = makePin(0x18a558);
+        routeStartPin.position.copy(points[0]).setY(0);
+        routeEndPin = makePin(0xe53935);
+        routeEndPin.position.copy(points[points.length - 1]).setY(0);
+        routeGroup.add(routeStartPin, routeEndPin);
+
+        routeMarker = new THREE.Mesh(
+            new THREE.SphereGeometry(1.9, 20, 16),
+            new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffc46b, emissiveIntensity: 1.6 })
+        );
+        routeMarkerLight = new THREE.PointLight(0xffa94d, 2.4, 40, 2);
+        routeMarker.add(routeMarkerLight);
+        routeGroup.add(routeMarker);
+
+        routeProgress = 0;
+        routePausedAtEnd = 0;
+        routeActive = true;
+
+        // Frame the route on screen
+        // Frame the route from above so buildings do not hide the path.
+        var bounds = new THREE.Box3().setFromPoints(points);
+        var center = bounds.getCenter(new THREE.Vector3());
+        var size = bounds.getSize(new THREE.Vector3());
+        var distance = Math.max(size.x, size.z, 40) * 1.6 + 30;
+        // Shift the whole frame towards the camera so the route sits above the
+        // bottom sheet instead of behind it.
+        var framed = center.clone();
+        framed.z += distance * 0.2;
+        flyTo(
+            framed,
+            new THREE.Vector3(center.x + distance * 0.4, distance * 1.1 + 25, framed.z + distance * 0.95),
+            1100
+        );
+
+        return true;
+    };
+
+    window.clearRoute = function () {
+        if (navState) stopNavVisuals();
+        disposeGroupChildren(routeGroup);
+        routeCurve = null;
+        routeMarker = null;
+        routeMarkerLight = null;
+        routeActive = false;
+        return true;
+    };
+
+    // =====================================================================
+    // 8. Camera helpers used by the directory screen
+    // =====================================================================
+    var cameraAnim = null;
+
+    function flyTo(target, position, duration) {
+        cameraAnim = {
+            start: performance.now(),
+            duration: duration || 900,
+            fromCamera: camera.position.clone(),
+            toCamera: position.clone(),
+            fromTarget: controls.target.clone(),
+            toTarget: target.clone()
+        };
+    }
+
+    function easeInOut(t) {
+        return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    }
+
+    window.focusLocation = function (id) {
+        var p = placementById[id];
+        if (!p) return false;
+        var height = Math.max(p.h || 4, 4);
+        var target = new THREE.Vector3(p.x, height * 0.5, p.z);
+        var distance = Math.max(p.w || 16, 18) * 2.4 + 22;
+        var position = new THREE.Vector3(p.x + distance * 0.6, target.y + distance * 0.75 + 8, p.z + distance * 0.85);
+        flyTo(target, position);
+        return true;
+    };
+
+    window.resetCamera = function () {
+        flyTo(new THREE.Vector3(120, 4, 85), new THREE.Vector3(215, 155, 235));
+        return true;
+    };
+
+    window.highlightLocation = function (id) {
+        pickable.forEach(function (mesh) {
+            if (mesh.userData.locationId === id) {
+                mesh.material.emissive = new THREE.Color(0x2f7fd1);
+                mesh.material.emissiveIntensity = 0.4;
+            } else if (mesh.material.emissive) {
+                mesh.material.emissiveIntensity = 0.0;
+            }
+        });
+        return true;
+    };
+
+    /** Replace the procedural campus layout with data from the backend. */
+    window.setCampusLayout = function (json) {
+        try {
+            var layout = typeof json === 'string' ? JSON.parse(json) : json;
+            if (!layout || !layout.length) return false;
+            var mapped = layout.map(function (loc) {
+                var existing = placementById[loc.id] || {};
+                return Object.assign({}, existing, loc, {
+                    w: existing.w || 20,
+                    d: existing.d || 16,
+                    h: existing.h || (loc.y && loc.y > 0 ? loc.y : 10),
+                    kind: existing.kind || 'block'
+                });
+            });
+            rebuildCampus(mapped);
+            return true;
+        } catch (e) {
+            console.error('[Campus] setCampusLayout failed', e);
+            return false;
+        }
+    };
+
+    // =====================================================================
+    // 9. Live turn-by-turn navigation (Google Maps style)
+    //    Flutter drives this through startLiveNavigation / updateUserPosition /
+    //    recenterNavigationCamera / stopLiveNavigation and receives throttled
+    //    progress messages on the NavigationChannel JavaScript channel.
+    // =====================================================================
+    var NAV_WALK_SPEED = 1.3;       // m/s, same assumption as the backend
+    var NAV_PUCK_COLOR = 0x1f8fff;  // marker blue
+    var NAV_AHEAD_COLOR = 0xffc531; // bright route ahead
+    var NAV_TUBE_RADIAL = 12;
+
+    var navState = {
+        active: false,
+        simulating: true,
+        curve: null,
+        length: 1,
+        totalMeters: 0,
+        u: 0,
+        speed: 1,
+        follow: true,
+        paused: false,
+        arrived: false,
+        heading: 0,
+        puck: null,
+        dimMesh: null,
+        litMesh: null,
+        tubeSegments: 0,
+        indexCount: 0,
+        waypoints: [],
+        segCum: [0],
+        lastPost: 0
+    };
+
+    function navPost(payload) {
+        var message = JSON.stringify(payload);
+        if (window.NavigationChannel && typeof window.NavigationChannel.postMessage === 'function') {
+            window.NavigationChannel.postMessage(message);
+        } else if (window.console) {
+            console.log('[NavigationChannel]', message);
+        }
+    }
+
+    /** Glowing user puck: disc + directional cone + pulsing accuracy ring. */
+    function makeNavPuck() {
+        var group = new THREE.Group();
+
+        var shadow = new THREE.Mesh(
+            new THREE.CircleGeometry(4.8, 32),
+            new THREE.MeshBasicMaterial({ color: 0x123a63, transparent: true, opacity: 0.18, depthWrite: false })
+        );
+        shadow.rotation.x = -Math.PI / 2;
+        shadow.position.y = 0.14;
+        group.add(shadow);
+
+        var disc = new THREE.Mesh(
+            new THREE.CylinderGeometry(3.1, 3.1, 0.6, 30),
+            new THREE.MeshStandardMaterial({
+                color: 0xffffff, emissive: NAV_PUCK_COLOR, emissiveIntensity: 0.85,
+                roughness: 0.3, metalness: 0.15
+            })
+        );
+        disc.position.y = 0.55;
+        disc.castShadow = true;
+        group.add(disc);
+
+        var ring = new THREE.Mesh(
+            new THREE.RingGeometry(3.8, 5, 44),
+            new THREE.MeshBasicMaterial({
+                color: NAV_PUCK_COLOR, transparent: true, opacity: 0.4,
+                side: THREE.DoubleSide, depthWrite: false
+            })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.22;
+        group.add(ring);
+
+        var arrow = new THREE.Group();
+        var cone = new THREE.Mesh(
+            new THREE.ConeGeometry(1.9, 4.6, 20),
+            new THREE.MeshStandardMaterial({
+                color: NAV_PUCK_COLOR, emissive: 0x0f6bd0, emissiveIntensity: 0.8,
+                roughness: 0.35, metalness: 0.2
+            })
+        );
+        cone.rotation.x = Math.PI / 2;   // apex points to +Z
+        cone.position.set(0, 1.9, 1.4);
+        cone.castShadow = true;
+        arrow.add(cone);
+        group.add(arrow);
+
+        group.userData.arrow = arrow;
+        group.userData.ring = ring;
+        return group;
+    }
+
+    function buildNavRoute(points) {
+        var segments = Math.max(96, points.length * 40);
+        var perSegment = NAV_TUBE_RADIAL * 6;   // index entries per tubular segment
+
+        var dimGeometry = new THREE.TubeGeometry(navState.curve, segments, 1.3, NAV_TUBE_RADIAL, false);
+        var litGeometry = new THREE.TubeGeometry(navState.curve, segments, 1.35, NAV_TUBE_RADIAL, false);
+
+        navState.tubeSegments = segments;
+        navState.indexCount = Math.min(dimGeometry.index.count, litGeometry.index.count);
+        navState.perSegment = perSegment;
+
+        navState.dimMesh = new THREE.Mesh(dimGeometry, new THREE.MeshStandardMaterial({
+            color: 0xa7b1bd, roughness: 0.95, transparent: true, opacity: 0.6
+        }));
+        navState.litMesh = new THREE.Mesh(litGeometry, new THREE.MeshStandardMaterial({
+            color: NAV_AHEAD_COLOR, emissive: NAV_AHEAD_COLOR, emissiveIntensity: 1.15,
+            roughness: 0.4, metalness: 0.05
+        }));
+        routeGroup.add(navState.dimMesh, navState.litMesh);
+    }
+
+    function disposeMesh(mesh) {
+        if (!mesh) return;
+        routeGroup.remove(mesh);
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) mesh.material.dispose();
+    }
+
+    function stopNavVisuals() {
+        labelGroup.visible = true;
+        if (navState.puck) {
+            routeGroup.remove(navState.puck);
+            navState.puck.traverse(function (node) {
+                if (node.geometry) node.geometry.dispose();
+                if (node.material) node.material.dispose();
+            });
+            navState.puck = null;
+        }
+        disposeMesh(navState.dimMesh);
+        disposeMesh(navState.litMesh);
+        navState.dimMesh = null;
+        navState.litMesh = null;
+        navState.active = false;
+        navState.arrived = false;
+        navState.curve = null;
+    }
+
+    /** Place the puck on the curve and turn the arrow along the walk direction. */
+    function placePuck(u, immediate) {
+        if (!navState.curve || !navState.puck) return;
+        var point = navState.curve.getPointAt(Math.min(Math.max(u, 0), 1));
+        var tangent = navState.curve.getTangentAt(Math.min(Math.max(u, 0), 1));
+        navState.heading = Math.atan2(tangent.x, tangent.z);
+        if (immediate) {
+            navState.puck.position.copy(point);
+        } else {
+            navState.puck.position.lerp(point, 0.35);
+        }
+        navState.puck.userData.arrow.rotation.y = navState.heading;
+    }
+
+    /** Third-person pose: behind the puck, high enough to see the path ahead. */
+    function chaseCameraPose() {
+        var heading = navState.heading;
+        var back = new THREE.Vector3(-Math.sin(heading), 0, -Math.cos(heading));
+        var forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
+        var origin = navState.puck ? navState.puck.position : new THREE.Vector3();
+        return {
+            position: origin.clone().add(back.multiplyScalar(30)).add(new THREE.Vector3(0, 52, 0)),
+            target: origin.clone().add(forward.multiplyScalar(16)).setY(origin.y + 2)
+        };
+    }
+
+    function navProgressPayload() {
+        var u = Math.min(Math.max(navState.u, 0), 1);
+        var traveled = u * navState.length;
+        var segIndex = 0;
+        for (var i = 1; i < navState.segCum.length; i++) {
+            if (traveled >= navState.segCum[i]) segIndex = i;
+            else break;
+        }
+        segIndex = Math.min(segIndex, Math.max(navState.waypoints.length - 2, 0));
+        var segEnd = navState.segCum[segIndex + 1] === undefined
+            ? navState.length
+            : navState.segCum[segIndex + 1];
+        var scale = navState.totalMeters / Math.max(navState.length, 0.001);
+        var remaining = Math.max(0, navState.totalMeters * (1 - u));
+        var nextWaypoint = navState.waypoints[Math.min(segIndex + 1, navState.waypoints.length - 1)] || {};
+        return {
+            type: 'progress',
+            remainingMeters: Math.round(remaining * 10) / 10,
+            remainingSeconds: Math.round(remaining / NAV_WALK_SPEED),
+            currentSegmentIndex: segIndex,
+            nextInstruction: 'Continue to ' + (nextWaypoint.name || 'the next stop'),
+            distanceToNextTurn: Math.round(Math.max(0, (segEnd - traveled) * scale) * 10) / 10,
+            heading: Math.round(navState.heading * 1000) / 1000,
+            arrived: u >= 1
+        };
+    }
+
+    function updateNavigation(delta, elapsed) {
+        if (!navState.active) return;
+
+        if (navState.simulating && !navState.arrived) {
+            var metersPerSecond = NAV_WALK_SPEED * navState.speed;
+            navState.u = Math.min(1, navState.u + (metersPerSecond * delta) / navState.length);
+        }
+
+        placePuck(navState.u, false);
+
+        if (navState.puck) {
+            var ring = navState.puck.userData.ring;
+            if (ring) {
+                var pulse = 1 + Math.sin(elapsed * 4) * 0.14;
+                ring.scale.setScalar(pulse);
+                ring.material.opacity = 0.26 + Math.sin(elapsed * 4) * 0.12;
+            }
+        }
+
+        // Split: walked part dimmed, remaining part glowing.
+        if (navState.dimMesh && navState.litMesh) {
+            var perSegment = navState.perSegment || (NAV_TUBE_RADIAL * 6);
+            var walked = Math.min(
+                navState.indexCount,
+                Math.floor(navState.u * navState.tubeSegments) * perSegment
+            );
+            navState.dimMesh.geometry.setDrawRange(0, walked);
+            navState.litMesh.geometry.setDrawRange(walked, Math.max(0, navState.indexCount - walked));
+        }
+
+        // Chase camera behind and above the puck, paused while the user pans.
+        if (navState.follow && !navState.paused && navState.puck) {
+            var chase = chaseCameraPose();
+            var k = 1 - Math.exp(-delta * 2.8);
+            camera.position.lerp(chase.position, k);
+            controls.target.lerp(chase.target, Math.min(1, k * 1.3));
+            cameraAnim = null;
+        }
+
+        var now = performance.now();
+        if (now - navState.lastPost > 150) {
+            navState.lastPost = now;
+            navPost(navProgressPayload());
+        }
+
+        if (navState.u >= 1 && !navState.arrived) {
+            navState.arrived = true;
+            // Stop chasing so Flutter can pull the camera back to the overview.
+            navState.follow = false;
+            navState.paused = false;
+            navPost(Object.assign(navProgressPayload(), { type: 'arrived', arrived: true }));
+            navPost({ type: 'followPaused', paused: false });
+        }
+    }
+
+    /** Nearest point on the active route, used to snap real GPS fixes. */
+    function nearestUOnCurve(point) {
+        if (!navState.curve) return 0;
+        var bestU = 0;
+        var bestDistance = Infinity;
+        var sample = new THREE.Vector3();
+        for (var i = 0; i <= 240; i++) {
+            var u = i / 240;
+            navState.curve.getPointAt(u, sample);
+            var dx = sample.x - point.x;
+            var dz = sample.z - point.z;
+            var distance = dx * dx + dz * dz;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestU = u;
+            }
+        }
+        return bestU;
+    }
+
+    window.startLiveNavigation = function (waypointsJson, totalDistanceMeters, isSimulationMode, speedMultiplier) {
+        var waypoints;
+        try {
+            waypoints = typeof waypointsJson === 'string' ? JSON.parse(waypointsJson) : waypointsJson;
+        } catch (e) {
+            console.error('[Campus] bad navigation waypoints', e);
+            return false;
+        }
+        if (!waypoints || waypoints.length < 2) return false;
+
+        window.clearRoute();
+        hintEl.classList.add('hidden');
+
+        var points = waypoints.map(function (w) {
+            return new THREE.Vector3(Number(w.x) || 0, (Number(w.y) || 0) + 0.25, Number(w.z) || 0);
+        });
+
+        navState.waypoints = waypoints;
+        navState.curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.15);
+        navState.length = Math.max(1, navState.curve.getLength());
+        navState.totalMeters = Number(totalDistanceMeters) > 0 ? Number(totalDistanceMeters) : navState.length;
+        navState.simulating = isSimulationMode !== false;
+        navState.speed = Math.max(0.25, Number(speedMultiplier) || 1);
+        navState.u = 0;
+        navState.arrived = false;
+        navState.follow = true;
+        navState.paused = false;
+        navState.lastPost = 0;
+
+        navState.segCum = [0];
+        var total = 0;
+        for (var i = 1; i < points.length; i++) {
+            total += points[i].distanceTo(points[i - 1]);
+            navState.segCum.push(total);
+        }
+
+        buildNavRoute(points);
+
+        routeStartPin = makePin(0x18a558);
+        routeStartPin.position.copy(points[0]).setY(0);
+        routeEndPin = makePin(0xe53935);
+        routeEndPin.position.copy(points[points.length - 1]).setY(0);
+        routeGroup.add(routeStartPin, routeEndPin);
+
+        navState.puck = makeNavPuck();
+        routeGroup.add(navState.puck);
+        navState.active = true;
+        placePuck(0, true);
+
+        // Labels are billboards with depthTest off: they would cover the screen
+        // from the low chase camera, so hide them during the walk.
+        labelGroup.visible = false;
+
+        // Snap the follow camera behind the puck straight away.
+        var startPose = chaseCameraPose();
+        cameraAnim = null;
+        camera.position.copy(startPose.position);
+        controls.target.copy(startPose.target);
+
+        navPost({ type: 'started', simulation: navState.simulating, totalDistanceMeters: navState.totalMeters });
+        navPost(navProgressPayload());
+        return true;
+    };
+
+    /** Real GPS position already mapped to campus metres (x east, z north). */
+    window.updateUserPosition = function (x, y, z, headingRadians) {
+        if (!navState.active || !navState.curve) return false;
+        navState.simulating = false;
+        var point = new THREE.Vector3(Number(x) || 0, Number(y) || 0, Number(z) || 0);
+        var target = nearestUOnCurve(point);
+        // Smooth the snap so a noisy fix does not make the puck jump.
+        navState.u = navState.u + (target - navState.u) * 0.35;
+        placePuck(navState.u, false);
+        if (typeof headingRadians === 'number' && !isNaN(headingRadians)) {
+            navState.heading = headingRadians;
+            if (navState.puck) navState.puck.position.copy(navState.curve.getPointAt(navState.u));
+            if (navState.puck) navState.puck.userData.arrow.rotation.y = headingRadians;
+        }
+        navPost(navProgressPayload());
+        return true;
+    };
+
+    window.setNavigationSpeed = function (multiplier) {
+        navState.speed = Math.max(0.25, Number(multiplier) || 1);
+        return navState.speed;
+    };
+
+    window.recenterNavigationCamera = function () {
+        if (!navState.active || !navState.puck) return false;
+        navState.follow = true;
+        navState.paused = false;
+        navPost({ type: 'followPaused', paused: false });
+        return true;
+    };
+
+    window.stopLiveNavigation = function () {
+        stopNavVisuals();
+        return true;
+    };
+
+    // A manual drag during navigation pauses the chase camera.
+    controls.addEventListener('start', function () {
+        if (navState.active && !navState.paused) {
+            navState.paused = true;
+            navPost({ type: 'followPaused', paused: true });
+        }
+    });
+
+    // =====================================================================
+    // 10. Tap picking
+    // =====================================================================
+    var raycaster = new THREE.Raycaster();
+    var pointer = new THREE.Vector2();
+    var pointerDownAt = null;
+
+    function toPointer(event) {
+        var rect = renderer.domElement.getBoundingClientRect();
+        var clientX = event.clientX, clientY = event.clientY;
+        if (event.changedTouches && event.changedTouches.length) {
+            clientX = event.changedTouches[0].clientX;
+            clientY = event.changedTouches[0].clientY;
+        }
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        return { x: clientX, y: clientY };
+    }
+
+    renderer.domElement.addEventListener('pointerdown', function (event) {
+        pointerDownAt = toPointer(event);
+    });
+
+    renderer.domElement.addEventListener('pointerup', function (event) {
+        if (!pointerDownAt) return;
+        var up = toPointer(event);
+        var moved = Math.abs(up.x - pointerDownAt.x) + Math.abs(up.y - pointerDownAt.y);
+        pointerDownAt = null;
+        if (moved > 12) return; // it was a drag, not a tap
+
+        raycaster.setFromCamera(pointer, camera);
+        var hits = raycaster.intersectObjects(pickable, false);
+        if (hits.length) {
+            var id = hits[0].object.userData.locationId;
+            if (id) {
+                window.highlightLocation(id);
+                bridge('locationTap', { id: id, name: (placementById[id] || {}).name });
+            }
+        }
+    });
+
+    // =====================================================================
+    // 11. Resize + render loop
+    // =====================================================================
+    function resize() {
+        var width = window.innerWidth;
+        var height = window.innerHeight;
+        renderer.setSize(width, height, false);
+        camera.aspect = width / Math.max(height, 1);
+        camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    var clock = new THREE.Clock();
+
+    function animate() {
+        requestAnimationFrame(animate);
+        var delta = Math.min(clock.getDelta(), 0.05);
+        var elapsed = clock.elapsedTime;
+
+        if (cameraAnim) {
+            var t = Math.min(1, (performance.now() - cameraAnim.start) / cameraAnim.duration);
+            var k = easeInOut(t);
+            camera.position.lerpVectors(cameraAnim.fromCamera, cameraAnim.toCamera, k);
+            controls.target.lerpVectors(cameraAnim.fromTarget, cameraAnim.toTarget, k);
+            if (t >= 1) cameraAnim = null;
+        }
+
+        if (routeActive && routeCurve && routeMarker) {
+            if (routePausedAtEnd > 0) {
+                routePausedAtEnd -= delta;
+                if (routePausedAtEnd <= 0) routeProgress = 0;
+            } else {
+                routeProgress += delta * 0.16;
+                if (routeProgress >= 1) {
+                    routeProgress = 1;
+                    routePausedAtEnd = 1.1;
+                }
+            }
+            var position = routeCurve.getPointAt(Math.min(routeProgress, 1));
+            routeMarker.position.copy(position);
+            var pulse = 1 + Math.sin(elapsed * 6) * 0.12;
+            routeMarker.scale.setScalar(pulse);
+            if (routeMarkerLight) routeMarkerLight.intensity = 2.2 + Math.sin(elapsed * 6) * 0.6;
+        }
+
+        if (routeStartPin) routeStartPin.rotation.y += delta * 0.6;
+        if (routeEndPin) routeEndPin.rotation.y += delta * 0.6;
+
+        updateNavigation(delta, elapsed);
+
+        controls.update();
+        renderer.render(scene, camera);
+    }
+    animate();
+
+    document.getElementById('btn-reset').addEventListener('click', function () {
+        window.clearRoute();
+        window.resetCamera();
+    });
+
+    // Signal readiness after the first frame
+    setTimeout(function () {
+        bridge('ready', {});
+    }, 60);
+})();
+</script>
+</body>
+</html>
