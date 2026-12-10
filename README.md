@@ -51,13 +51,16 @@ app/                                      Flutter application
   lib/models/campus_location.dart
   lib/models/route_result.dart
   lib/services/campus_api.dart
-  lib/services/campus_viewer_controller.dart   WebView + JS bridge
+  lib/services/campus_viewer_controller.dart   WebView + JS bridge + navigation channel
+  lib/services/live_location_service.dart      GPS, LatLng <-> campus (x, z) mapping, route snapping
+  lib/models/nav_progress.dart                 live navigation progress + turn kind
   lib/state/navigation_state.dart             state management (ChangeNotifier)
-  lib/screens/home_screen.dart                3D campus + search bars + route sheet
+  lib/screens/home_screen.dart                3D campus + search bars + route sheet + nav HUD
   lib/screens/directory_screen.dart           categorized campus directory
   lib/widgets/campus_web_view.dart
   lib/widgets/location_picker_sheet.dart
-  lib/widgets/route_sheet.dart
+  lib/widgets/route_sheet.dart                route details + Start Navigation buttons
+  lib/widgets/navigation_hud.dart             turn banner, countdown, arrival banner
   lib/widgets/building_info_card.dart
   assets/3d_viewer/index.html                 Three.js viewer (procedural R1 layout)
   assets/3d_viewer/vendor/three-bundle.min.js bundled three.js (offline, no CDN)
@@ -86,6 +89,22 @@ flutter run                      # Android emulator uses 10.0.2.2:8080 automatic
 
 Full instructions, including MySQL setup, a physical phone on your Wi-Fi and the Blender export:
 **[docs/SETUP.md](docs/SETUP.md)**.
+
+### Deploy the API on Render
+
+1. Push the repository to GitHub.
+2. In Render: **New + → Blueprint**, choose the repository, apply. `render.yaml` builds
+   `backend/Dockerfile` and starts the API with the `demo` profile (in-memory H2 database, so no
+   database service is needed).
+3. The service is live at `https://<service-name>.onrender.com`. Check
+   `https://<service-name>.onrender.com/api/v1/locations`.
+4. Point the app at it:
+   `flutter run --dart-define=API_BASE_URL=https://<service-name>.onrender.com`
+
+The API listens on the `PORT` variable that Render sets and binds to `0.0.0.0`, so the port scan
+and the health check (`/api/v1/locations`) pass. The free plan sleeps after 15 idle minutes, so
+the first request can take ~30 s. For MySQL, remove `SPRING_PROFILES_ACTIVE` in the dashboard and
+set `DB_URL`, `DB_USER` and `DB_PASSWORD`.
 
 ## 3. REST API
 
@@ -178,13 +197,68 @@ Rules enforced in the data (and in the 3D layout):
 
 Messages go back to Flutter on the `CampusBridge` channel: `ready`, `model`, `locationTap`, `error`.
 
-## 7. What was checked
+## 7. Live turn-by-turn navigation
+
+After a route is drawn, the route sheet has two buttons: **Start Navigation** (uses the phone
+GPS) and **Simulate walk** (no GPS, works on an emulator). Both can run at **1x** or **3x** speed.
+
+What happens in the app:
+
+* the route sheet is replaced by a live HUD: a top banner with the next turn icon, the text and
+  the distance to it (`In 45 m`), and a bottom panel with the distance left, the walking time
+  left (at 1.3 m/s) and a progress bar;
+* **Recenter camera** puts the chase camera back on the walker after you drag the map;
+* **Exit** (red) stops navigation; after arrival it reads **End navigation**;
+* on arrival a banner shows **You have arrived at <destination>**, the camera returns to the
+  campus overview and the session ends.
+
+If the GPS permission is denied, the location service is off, or the plugin fails, the primary
+button starts the simulated walk instead, so a demo never blocks.
+
+The 3D view draws a glowing blue puck with a direction cone and a pulsing ring. The route is
+split: the walked part turns grey and the part ahead stays yellow. A chase camera follows the
+puck with `lerp`. A manual drag pauses the follow until you tap **Recenter camera**.
+
+### JS bridge for navigation
+
+```js
+window.startLiveNavigation(waypointsJson, totalDistanceMeters, isSimulationMode, speedMultiplier)
+window.updateUserPosition(x, y, z, headingRadians)
+window.recenterNavigationCamera()
+window.stopLiveNavigation()
+```
+
+Progress comes back on the `NavigationChannel` JS channel (every 150 ms) as JSON:
+
+```json
+{
+  "remainingMeters": 41.2,
+  "remainingSeconds": 32,
+  "currentSegmentIndex": 1,
+  "nextInstruction": "Walk 30 m south to C Block.",
+  "distanceToNextTurn": 18.4,
+  "arrived": false
+}
+```
+
+Flutter writes the banner text from the backend `RouteStep.cumulativeDistanceMeters`, so the HUD
+and the route sheet always agree. The JS field is only a fallback.
+
+### GPS mapping
+
+`live_location_service.dart` maps `LatLng` to campus `(x, z)` with an affine transform over a
+placeholder box (`21.19000–21.19144 N`, `81.34800–81.35041 E` → X 0–250, Z 0–160 m), then snaps
+the point to the nearest route segment. Calibrate these bounds together with the building
+coordinates.
+
+## 8. What was checked
 
 * `mvn -B -DskipTests package` – build success.
 * API run with the `demo` profile: 20 locations seeded, 38 paths (H2), alias lookup, Dijkstra,
   BFS, 404 and 400 responses verified with `curl`.
 * `flutter pub get` and `flutter analyze` – 0 errors (3 style infos in `home_screen.dart`).
 * `flutter build apk --debug` – success (`app/build/app/outputs/flutter-apk/app-debug.apk`).
+* `flutter build apk --debug` after the navigation feature – success.
 * **Run on an Android 16 emulator (320 × 640 dp, density 160) with `flutter run`.** Verified there:
   * the WebView loads the procedural R1 Campus, labels and status line;
   * a tap on a building sends `locationTap` and opens its info card (Canteen, Chai Adda);
@@ -192,7 +266,11 @@ Messages go back to Flutter on the `CampusBridge` channel: `ready`, `model`, `lo
     and turn-by-turn steps (R1 Main Gate → Library: 91 m, 2 segments);
   * the mode toggle changes the route: Workshop → Chai Adda is 102 m / 3 segments with
     **Shortest distance (Dijkstra)** and 142 m / 2 segments with **Fewest turns (BFS)**;
-  * the searchable location picker filters on typed text.
+  * the searchable location picker filters on typed text;
+  * **live navigation**: Simulate walk shows the turn banner (`In 57 m`), the countdown
+    (`57 m left of 74 m`, `44 s`), the progress bar, the grey/yellow route split and the camera
+    following the puck; **Recenter camera** switches the follow back on; arrival shows
+    **You have arrived at C Block**, `0 m`, and returns the camera to the campus overview.
 * The 3D viewer was also rendered in headless Chrome during development.
 
 Problems found on the emulator and fixed:

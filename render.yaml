@@ -1,0 +1,17 @@
+# Render blueprint for the campus navigation API.
+# In Render: New + > Blueprint, pick this repository, apply.
+services:
+  - type: web
+    name: campus-navigation-api
+    runtime: docker
+    dockerContext: ./backend
+    dockerfilePath: ./backend/Dockerfile
+    plan: free
+    healthCheckPath: /api/v1/locations
+    envVars:
+      # In-memory H2 database: no external database needed.
+      # For MySQL, remove this line and set DB_URL, DB_USER, DB_PASSWORD.
+      - key: SPRING_PROFILES_ACTIVE
+        value: demo
+      - key: JAVA_TOOL_OPTIONS
+        value: -XX:MaxRAMPercentage=75.0

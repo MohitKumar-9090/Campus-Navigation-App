@@ -165,11 +165,62 @@ same network. The Android manifest already has the `INTERNET` permission and
    or **Go here**.
 5. Open the campus directory (list icon, top right), search, and tap a facility: the camera flies
    to it and it becomes the destination.
+6. Start live navigation: scroll the route sheet to **Start Navigation** (phone GPS) or
+   **Simulate walk** (no GPS, works offline and on an emulator). Pick **1x** or **3x** speed.
+   The HUD then shows the next turn, the distance to it, the distance and time left, and a
+   progress bar. **Recenter camera** re-locks the chase camera; **Exit** stops navigation.
+   On arrival the banner reads **You have arrived at …** and the camera returns to overview.
+
+### Location permission
+
+**Start Navigation** asks for the location permission on first use. The manifest already has
+`ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION`, and `iOS` has
+`NSLocationWhenInUseUsageDescription`. If you deny it, the app falls back to the simulated walk
+and nothing breaks — this is the intended way to demo on an emulator.
+
+The GPS point is mapped to campus metres with an affine transform over a placeholder box
+(`21.19000–21.19144 N`, `81.34800–81.35041 E` → X 0–250, Z 0–160) and snapped to the route.
+Calibrate the bounds together with the building coordinates.
+
+The 3D view reports progress on the `NavigationChannel` JS channel every 150 ms:
+
+```json
+{ "remainingMeters": 41.2, "remainingSeconds": 32, "currentSegmentIndex": 1,
+  "nextInstruction": "Walk 30 m south to C Block.", "distanceToNextTurn": 18.4, "arrived": false }
+```
 
 Note: the 3D WebView runs on Android and iOS. On Windows/Linux desktop the app shows a
 placeholder instead of the 3D canvas; search, directory and routing still work.
 
 ---
+
+## 4b. Deploy the API on Render
+
+`render.yaml` at the repository root and `backend/Dockerfile` are already set up.
+
+1. Push the project to GitHub.
+2. In Render: **New + → Blueprint**, choose the repository, apply. Render builds the Dockerfile
+   and runs the API with `SPRING_PROFILES_ACTIVE=demo` (in-memory H2 database).
+3. When the deploy says **Live**, open `https://<service-name>.onrender.com/api/v1/locations`.
+4. Build the app against it:
+
+   ```bash
+   flutter run --dart-define=API_BASE_URL=https://<service-name>.onrender.com
+   ```
+
+Why this works on Render:
+
+* the API reads the port from `PORT` (`server.port=${PORT:8080}`) and binds to `0.0.0.0`;
+  a hardcoded `8080` makes the port scan fail with *No open ports detected*;
+* the container starts with the `demo` profile, so it does not try to reach MySQL on
+  `localhost` and crash;
+* the health check path is `/api/v1/locations`.
+
+If the deploy fails, check the Render log for the first error line. A cold free service sleeps
+after 15 idle minutes; the first request then takes about 30 s.
+
+For MySQL instead of H2, remove the `SPRING_PROFILES_ACTIVE` variable in the dashboard and set
+`DB_URL`, `DB_USER` and `DB_PASSWORD` (the URL needs `?useSSL=false&allowPublicKeyRetrieval=true`).
 
 ## 5. Add the Blender campus model (`.glb`)
 
