@@ -50,6 +50,7 @@ class _RouteSheetState extends State<RouteSheet> {
   Widget build(BuildContext context) {
     final state = context.watch<NavigationState>();
     _expandForFocus(state);
+    final theme = Theme.of(context);
 
     return DraggableScrollableSheet(
       controller: _sheetController,
@@ -59,10 +60,18 @@ class _RouteSheetState extends State<RouteSheet> {
       snap: true,
       snapSizes: const <double>[0.12, 0.26, 0.9],
       builder: (context, scrollController) {
-        return Material(
-          elevation: 18,
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        return Container(
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.14),
+                blurRadius: 24,
+                offset: const Offset(0, -6),
+              ),
+            ],
+          ),
           clipBehavior: Clip.antiAlias,
           child: ListView(
             controller: scrollController,
@@ -70,22 +79,38 @@ class _RouteSheetState extends State<RouteSheet> {
             children: [
               Center(
                 child: Container(
-                  width: 44,
+                  width: 46,
                   height: 4,
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.outlineVariant,
+                    color: theme.colorScheme.outlineVariant,
                     borderRadius: BorderRadius.circular(999),
                   ),
                 ),
               ),
               // Route summary first: on a small screen the sheet starts low and
               // the distance/steps must be visible without scrolling.
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 240),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SizeTransition(
+                    sizeFactor: animation,
+                    axisAlignment: -1,
+                    child: child,
+                  ),
+                ),
+                child: state.route != null
+                    ? _RouteSummary(
+                        key: ValueKey<String>(state.route!.algorithm +
+                            state.route!.totalDistanceMeters.toString()),
+                        route: state.route!,
+                      )
+                    : const _EmptyState(key: ValueKey<String>('empty')),
+              ),
               if (state.errorMessage != null) _ErrorCard(message: state.errorMessage!),
-              if (state.route != null)
-                _RouteSummary(route: state.route!)
-              else
-                const _EmptyState(),
               if (state.focused != null)
                 BuildingInfoCard(location: state.focused!),
             ],
@@ -97,7 +122,7 @@ class _RouteSheetState extends State<RouteSheet> {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState();
+  const _EmptyState({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -116,42 +141,61 @@ class _EmptyState extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Plan your walk',
-              style: theme.textTheme.titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w700)),
+          Text('Plan your walk', style: theme.textTheme.titleLarge),
           const SizedBox(height: 6),
           Text(
             'Pick a start point and a destination above, then choose '
             'shortest distance or fewest turns.',
             style: theme.textTheme.bodyMedium,
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Icon(Icons.touch_app_outlined,
-                  size: 18, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text('Tap a building in the 3D view to see its details.'),
-              ),
-            ],
+          const SizedBox(height: 16),
+          const _HintRow(
+            icon: Icons.touch_app_outlined,
+            text: 'Tap a building in the 3D view to see its details.',
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Icon(Icons.info_outline,
-                  size: 18, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Distances and 3D positions are approximate and will be '
-                  'calibrated with the final campus model.',
-                ),
-              ),
-            ],
+          const SizedBox(height: 8),
+          const _HintRow(
+            icon: Icons.wifi_off_rounded,
+            text:
+                'No server? The app keeps working with the saved campus map.',
+          ),
+          const SizedBox(height: 8),
+          const _HintRow(
+            icon: Icons.info_outline,
+            text: 'Distances and 3D positions are approximate and will be '
+                'calibrated with the final campus model.',
           ),
         ],
       ),
+    );
+  }
+}
+
+class _HintRow extends StatelessWidget {
+  const _HintRow({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(icon, size: 17, color: theme.colorScheme.primary),
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -167,6 +211,7 @@ class _ErrorCard extends StatelessWidget {
     final state = context.read<NavigationState>();
     return Card(
       elevation: 0,
+      margin: const EdgeInsets.only(top: 12),
       color: theme.colorScheme.errorContainer,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Padding(
@@ -196,6 +241,9 @@ class _ErrorCard extends StatelessWidget {
                 onPressed: state.locations.isEmpty
                     ? state.loadCampus
                     : state.calculateRoute,
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onErrorContainer,
+                ),
                 child: const Text('Retry'),
               ),
             ),
@@ -207,7 +255,7 @@ class _ErrorCard extends StatelessWidget {
 }
 
 class _RouteSummary extends StatelessWidget {
-  const _RouteSummary({required this.route});
+  const _RouteSummary({super.key, required this.route});
 
   final RouteResult route;
 
@@ -225,8 +273,7 @@ class _RouteSummary extends StatelessWidget {
             Expanded(
               child: Text(
                 '${route.source.name} → ${route.destination.name}',
-                style: theme.textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
+                style: theme.textTheme.titleMedium,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -239,44 +286,86 @@ class _RouteSummary extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 2),
-        Text(
-          isDijkstra ? 'Shortest distance · Dijkstra' : 'Fewest turns · BFS',
-          style: theme.textTheme.labelMedium
-              ?.copyWith(color: theme.colorScheme.primary),
-        ),
-        const SizedBox(height: 12),
         Row(
           children: [
-            _Stat(
-              icon: Icons.straighten,
-              value: route.distanceLabel,
-              label: 'distance',
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                isDijkstra ? 'Shortest distance · Dijkstra' : 'Fewest turns · BFS',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
-            _Stat(
-              icon: Icons.directions_walk,
-              value: route.timeLabel,
-              label: 'estimated',
-            ),
-            _Stat(
-              icon: Icons.alt_route,
-              value: '${route.segmentCount}',
-              label: route.segmentCount == 1 ? 'segment' : 'segments',
-            ),
+            if (state.offline) ...<Widget>[
+              const SizedBox(width: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFB26A00).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  'Offline route',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: const Color(0xFFB26A00),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
           ],
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest
+                .withValues(alpha: 0.42),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            children: [
+              _Stat(
+                icon: Icons.straighten_rounded,
+                value: route.distanceLabel,
+                label: 'distance',
+              ),
+              _Stat(
+                icon: Icons.directions_walk_rounded,
+                value: route.timeLabel,
+                label: 'estimated',
+              ),
+              _Stat(
+                icon: Icons.alt_route_rounded,
+                value: '${route.segmentCount}',
+                label: route.segmentCount == 1 ? 'segment' : 'segments',
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 14),
         _NavigationLauncher(route: route),
-        const SizedBox(height: 12),
-        Divider(color: theme.colorScheme.outlineVariant),
-        const SizedBox(height: 6),
-        Text('Turn-by-turn',
-            style: theme.textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.w700)),
-        const SizedBox(height: 6),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Text('Turn-by-turn', style: theme.textTheme.titleSmall),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Divider(color: theme.colorScheme.outlineVariant),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
         ...route.steps.map((step) => _StepTile(step: step)),
-        const SizedBox(height: 10),
-        if (route.waypoints.length > 2)
+        if (route.waypoints.length > 2) ...<Widget>[
+          const SizedBox(height: 8),
           Wrap(
             spacing: 6,
             runSpacing: 6,
@@ -290,6 +379,7 @@ class _RouteSummary extends StatelessWidget {
                     ))
                 .toList(growable: false),
           ),
+        ],
       ],
     );
   }
@@ -323,10 +413,6 @@ class _NavigationLauncherState extends State<_NavigationLauncher> {
           child: FilledButton.icon(
             onPressed: () => state.startNavigation(simulate: false),
             icon: const Icon(Icons.navigation_rounded, size: 20),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 46),
-              textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-            ),
             label: const Text('Start Navigation'),
           ),
         ),
@@ -352,7 +438,8 @@ class _NavigationLauncherState extends State<_NavigationLauncher> {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(52, 42),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
-                  textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  textStyle: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w700),
                 ),
                 child: Text(fast ? '3x' : '1x'),
               ),
@@ -362,7 +449,8 @@ class _NavigationLauncherState extends State<_NavigationLauncher> {
         const SizedBox(height: 6),
         Text(
           'Simulate walk moves the marker along the route without GPS.',
-          style: theme.textTheme.bodySmall,
+          style: theme.textTheme.bodySmall
+              ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),
       ],
     );
@@ -385,20 +473,24 @@ class _Stat extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 16, color: theme.colorScheme.primary),
-              const SizedBox(width: 6),
+              Icon(icon, size: 15, color: theme.colorScheme.primary),
+              const SizedBox(width: 5),
               Flexible(
                 child: Text(
                   value,
                   style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                      ?.copyWith(fontWeight: FontWeight.w800),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 2),
-          Text(label, style: theme.textTheme.bodySmall),
+          const SizedBox(height: 1),
+          Text(
+            label,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: theme.colorScheme.outline),
+          ),
         ],
       ),
     );
@@ -430,7 +522,7 @@ class _StepTile extends StatelessWidget {
             ),
             alignment: Alignment.center,
             child: done
-                ? Icon(Icons.flag,
+                ? Icon(Icons.flag_rounded,
                     size: 14, color: theme.colorScheme.onPrimary)
                 : Text('${step.stepNumber}',
                     style: theme.textTheme.labelMedium?.copyWith(
@@ -449,7 +541,8 @@ class _StepTile extends StatelessWidget {
                   Text(
                     '${step.pathTypeLabel} · ${step.distanceMeters.round()} m'
                     '${step.accessible ? '' : ' · steps, not step-free'}',
-                    style: theme.textTheme.bodySmall,
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: theme.colorScheme.outline),
                   ),
                 ],
               ],

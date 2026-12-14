@@ -21,9 +21,21 @@ class NavigationHud extends StatelessWidget {
           bottom: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-            child: state.navArrived
-                ? const _ArrivalBanner()
-                : const _TurnBanner(),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 280),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: state.navArrived
+                  ? const _ArrivalBanner(key: ValueKey<String>('arrived'))
+                  : const _TurnBanner(key: ValueKey<String>('turn')),
+            ),
           ),
         ),
         Align(
@@ -81,7 +93,7 @@ String timeLabel(int seconds) {
 
 /// Dark slate/green card with the next turn, like Google Maps.
 class _TurnBanner extends StatelessWidget {
-  const _TurnBanner();
+  const _TurnBanner({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -188,7 +200,7 @@ class _SourceChip extends StatelessWidget {
 }
 
 class _ArrivalBanner extends StatelessWidget {
-  const _ArrivalBanner();
+  const _ArrivalBanner({super.key});
 
   @override
   Widget build(BuildContext context) {

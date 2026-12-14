@@ -25,3 +25,5 @@ flutter:
     # index.html + optional campus_r1.glb (directory entries do NOT include subfolders)
     - assets/3d_viewer/
     - assets/3d_viewer/vendor/three-bundle.min.js
+    # Local copy of the campus map, used when the backend is not reachable.
+    - assets/data/

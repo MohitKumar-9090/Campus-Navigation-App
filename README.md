@@ -50,7 +50,8 @@ app/                                      Flutter application
   lib/theme/app_theme.dart
   lib/models/campus_location.dart
   lib/models/route_result.dart
-  lib/services/campus_api.dart
+  lib/services/campus_api.dart                API client, falls back to the offline map
+  lib/services/offline_campus.dart            local Dijkstra/BFS over the bundled campus data
   lib/services/campus_viewer_controller.dart   WebView + JS bridge + navigation channel
   lib/services/live_location_service.dart      GPS, LatLng <-> campus (x, z) mapping, route snapping
   lib/models/nav_progress.dart                 live navigation progress + turn kind
@@ -64,6 +65,10 @@ app/                                      Flutter application
   lib/widgets/building_info_card.dart
   assets/3d_viewer/index.html                 Three.js viewer (procedural R1 layout)
   assets/3d_viewer/vendor/three-bundle.min.js bundled three.js (offline, no CDN)
+  assets/data/campus_offline.json             offline copy of the 20 locations and paths
+  assets/icon/app_icon.png                    launcher icon source (1024 × 1024)
+  tool/make_icons.ps1                         rebuilds the Android launcher icon files
+  test/offline_campus_test.dart               checks the offline list and routes
   android/ ios/                               platform projects
 
 tools/build_viewer_bundle.sh              rebuild the three.js bundle
@@ -251,7 +256,20 @@ placeholder box (`21.19000–21.19144 N`, `81.34800–81.35041 E` → X 0–250,
 the point to the nearest route segment. Calibrate these bounds together with the building
 coordinates.
 
-## 8. What was checked
+## 8. Online-first with offline fallback
+
+Every request tries the backend first. If the server is unreachable, does not answer within 10 s,
+or returns an error, the same request is answered from `assets/data/campus_offline.json`:
+
+* the location list comes from the bundled copy of the 20 facilities;
+* `offline_campus.dart` runs Dijkstra (shortest distance) or BFS (fewest segments) on the bundled
+  paths and writes the same instruction text as `NavigationService`, so both modes look the same;
+* the panel shows a small **Offline** pill, and the route summary shows **Offline route**;
+* the next request tries the server again, so the app returns to online mode by itself.
+
+The bundled data mirrors `CampusSeedData`. Change both files together.
+
+## 9. What was checked
 
 * `mvn -B -DskipTests package` – build success.
 * API run with the `demo` profile: 20 locations seeded, 38 paths (H2), alias lookup, Dijkstra,

@@ -18,6 +18,7 @@ class NavigationState extends ChangeNotifier {
     required this.viewer,
     LiveLocationService? location,
   }) : location = location ?? LiveLocationService() {
+    api.offlineMode.addListener(_onOfflineMode);
     viewer.status.addListener(_onViewerStatus);
     viewer.tappedLocationId.addListener(_onViewerTap);
     viewer.navProgress.addListener(_onNavProgress);
@@ -68,6 +69,9 @@ class NavigationState extends ChangeNotifier {
   StreamSubscription<Position>? _gpsSubscription;
 
   String get viewerStatus => viewer.status.value;
+
+  /// True while the campus map and routes come from the bundled offline copy.
+  bool get offline => api.offlineMode.value;
 
   bool get canRoute =>
       source != null && destination != null && source!.id != destination!.id;
@@ -466,6 +470,10 @@ class NavigationState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _onOfflineMode() {
+    notifyListeners();
+  }
+
   /// A building was tapped inside the 3D canvas.
   void _onViewerTap() {
     final id = viewer.tappedLocationId.value;
@@ -484,6 +492,7 @@ class NavigationState extends ChangeNotifier {
   @override
   void dispose() {
     _stopGps();
+    api.offlineMode.removeListener(_onOfflineMode);
     viewer.status.removeListener(_onViewerStatus);
     viewer.tappedLocationId.removeListener(_onViewerTap);
     viewer.navProgress.removeListener(_onNavProgress);

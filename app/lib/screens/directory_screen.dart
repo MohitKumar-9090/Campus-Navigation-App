@@ -137,21 +137,40 @@ class _CategorySection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
           child: Row(
             children: [
-              Icon(CampusLocation.iconForCategory(category),
-                  size: 18, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(CampusLocation.iconForCategory(category),
+                    size: 16, color: theme.colorScheme.primary),
+              ),
+              const SizedBox(width: 10),
               Text(
                 CampusLocation.categoryLabelFor(category),
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2,
-                ),
+                style: theme.textTheme.titleSmall,
               ),
               const SizedBox(width: 8),
-              Text('(${locations.length})', style: theme.textTheme.bodySmall),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${locations.length}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -159,10 +178,6 @@ class _CategorySection extends StatelessWidget {
           elevation: 0,
           margin: EdgeInsets.zero,
           color: theme.colorScheme.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
-            side: BorderSide(color: theme.colorScheme.outlineVariant),
-          ),
           child: Column(
             children: [
               for (var i = 0; i < locations.length; i++) ...[
@@ -196,9 +211,15 @@ class _LocationTile extends StatelessWidget {
     final theme = Theme.of(context);
     return ListTile(
       onTap: onTap,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-      leading: CircleAvatar(
-        backgroundColor: theme.colorScheme.primaryContainer,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: theme.colorScheme.primaryContainer,
+          borderRadius: BorderRadius.circular(12),
+        ),
         child: Icon(location.icon,
             size: 20, color: theme.colorScheme.onPrimaryContainer),
       ),
@@ -209,8 +230,11 @@ class _LocationTile extends StatelessWidget {
         location.description,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodySmall
+            ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
       ),
-      trailing: const Icon(Icons.near_me_outlined, size: 20),
+      trailing: Icon(Icons.arrow_outward_rounded,
+          size: 18, color: theme.colorScheme.outline),
     );
   }
 }

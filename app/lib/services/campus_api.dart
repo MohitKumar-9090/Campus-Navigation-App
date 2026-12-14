@@ -6,8 +6,15 @@ import 'package:http/http.dart' as http;
 
 import '../models/campus_location.dart';
 import '../models/route_result.dart';
+import 'offline_campus.dart';
 
-/// Thin REST client for the Spring Boot campus navigation API.
+/// REST client for the Spring Boot campus navigation API with an offline
+/// fallback.
+///
+/// Every call first tries the backend. When the server is unreachable, slow or
+/// answers with an error, the same request is answered from the bundled campus
+/// data so the app keeps working. [offlineMode] tells the UI which source is in
+/// use.
 class CampusApi {
   CampusApi({String? baseUrl, http.Client? client})
       : baseUrl = baseUrl ?? defaultBaseUrl,
@@ -15,9 +22,13 @@ class CampusApi {
 
   final String baseUrl;
   final http.Client _client;
+  final OfflineCampus _offline = OfflineCampus.instance;
 
-  // Generous: emulators take several seconds to answer under load.
-  static const Duration _timeout = Duration(seconds: 25);
+  /// True while answers come from the local campus data.
+  final ValueNotifier<bool> offlineMode = ValueNotifier<bool>(false);
+
+  // Short on purpose: a slow answer must fall back to the offline map fast.
+  static const Duration _timeout = Duration(seconds: 10);
 
   /// Override at build time:
   /// `flutter run --dart-define=API_BASE_URL=http://192.168.1.20:8080`
@@ -38,15 +49,30 @@ class CampusApi {
 
   Future<List<CampusLocation>> fetchLocations() async {
     final uri = Uri.parse('$baseUrl/api/v1/locations');
-    final response = await _get(uri);
-    final locations = response['locations'];
-    if (locations is! List) {
-      throw CampusApiException('The API did not return a location list.');
+    try {
+      final response = await _get(uri);
+      final locations = response['locations'];
+      if (locations is! List) {
+        throw CampusApiException('The API did not return a location list.');
+      }
+      final parsed = locations
+          .whereType<Map<String, dynamic>>()
+          .map(CampusLocation.fromJson)
+          .toList(growable: false);
+      if (parsed.isEmpty) {
+        throw CampusApiException('The API returned an empty campus map.');
+      }
+      _setOffline(false);
+      return parsed;
+    } on CampusApiException catch (error) {
+      debugPrint('[CampusApi] locations fallback: $error');
+      final local = await _offline.locations();
+      if (local.isEmpty) {
+        rethrow;
+      }
+      _setOffline(true);
+      return local;
     }
-    return locations
-        .whereType<Map<String, dynamic>>()
-        .map(CampusLocation.fromJson)
-        .toList(growable: false);
   }
 
   Future<RouteResult> fetchRoute({
@@ -59,11 +85,32 @@ class CampusApi {
       'destination': destinationId,
       'algorithm': algorithm.wireName,
     });
-    final json = await _get(uri);
     try {
-      return RouteResult.fromJson(json);
+      final json = await _get(uri);
+      final result = RouteResult.fromJson(json);
+      _setOffline(false);
+      return result;
     } on TypeError {
       throw CampusApiException('Unexpected route response from the server.');
+    } on CampusApiException catch (error) {
+      debugPrint('[CampusApi] route fallback: $error');
+      try {
+        final local = await _offline.route(
+          sourceId: sourceId,
+          destinationId: destinationId,
+          algorithm: algorithm,
+        );
+        _setOffline(true);
+        return local;
+      } on OfflineRouteException catch (offlineError) {
+        throw CampusApiException(offlineError.message);
+      }
+    }
+  }
+
+  void _setOffline(bool value) {
+    if (offlineMode.value != value) {
+      offlineMode.value = value;
     }
   }
 
@@ -92,7 +139,10 @@ class CampusApi {
     }
   }
 
-  void dispose() => _client.close();
+  void dispose() {
+    offlineMode.dispose();
+    _client.close();
+  }
 }
 
 class CampusApiException implements Exception {

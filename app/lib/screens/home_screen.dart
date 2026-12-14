@@ -26,10 +26,54 @@ class HomeScreen extends StatelessWidget {
           const Positioned.fill(child: CampusWebView()),
           // In navigation mode the search panel and sheet give the screen to
           // the turn banner and the live progress panel.
-          if (!navigating) const SafeArea(bottom: false, child: _SearchPanel()),
+          if (!navigating)
+            const SafeArea(bottom: false, child: _SearchPanel()),
           if (!navigating) const RouteSheet(),
           if (navigating) const NavigationHud(),
         ],
+      ),
+    );
+  }
+}
+
+/// Small floating pill that shows where the campus data comes from.
+class _DataSourcePill extends StatelessWidget {
+  const _DataSourcePill({required this.offline});
+
+  final bool offline;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = offline ? const Color(0xFFB26A00) : theme.colorScheme.primary;
+    return Tooltip(
+      message: offline
+          ? 'The server is not reachable. The app uses the saved campus map.'
+          : 'Connected to the campus server.',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              offline ? 'Offline' : 'Live',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: color,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -58,44 +102,105 @@ class _SearchPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<NavigationState>();
-    final theme = Theme.of(context);
 
-    if (state.compactPanel) {
-      return _CompactPanel(state: state);
-    }
+    final Widget panel = state.compactPanel
+        ? _CompactPanel(key: const ValueKey<bool>(true), state: state)
+        : _FullPanel(key: const ValueKey<bool>(false), onPick: _pick, state: state);
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 260),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, -0.05),
+            end: Offset.zero,
+          ).animate(animation),
+          child: child,
+        ),
+      ),
+      child: panel,
+    );
+  }
+}
+
+class _FullPanel extends StatelessWidget {
+  const _FullPanel({super.key, required this.state, required this.onPick});
+
+  final NavigationState state;
+  final Future<void> Function(BuildContext context, {required bool isSource})
+      onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-      child: Material(
-        elevation: 10,
-        color: theme.colorScheme.surface.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(24),
-        shadowColor: Colors.black26,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[
+              colorScheme.surface,
+              Color.alphaBlend(
+                  colorScheme.primary.withValues(alpha: 0.045),
+                  colorScheme.surface),
+            ],
+          ),
+          border: Border.all(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.10),
+              blurRadius: 22,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: theme.colorScheme.primary,
-                    child: Icon(Icons.view_in_ar,
-                        size: 20, color: theme.colorScheme.onPrimary),
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: <Color>[
+                          colorScheme.primary,
+                          const Color(0xFF14875F),
+                        ],
+                      ),
+                    ),
+                    child: Icon(Icons.explore_rounded,
+                        size: 21, color: colorScheme.onPrimary),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 11),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('R1 Campus Navigator',
-                            style: theme.textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700)),
+                            style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 1),
                         Text(
                           'Rungta International Skills University',
-                          style: theme.textTheme.bodySmall,
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colorScheme.outline),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -104,6 +209,7 @@ class _SearchPanel extends StatelessWidget {
                   ),
                   IconButton(
                     tooltip: 'Campus directory',
+                    visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.list_alt_outlined),
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
@@ -114,45 +220,56 @@ class _SearchPanel extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      children: [
-                        _EndpointTile(
-                          label: 'From',
-                          location: state.source,
-                          icon: Icons.trip_origin,
-                          color: const Color(0xFF18A558),
-                          onTap: () => _pick(context, isSource: true),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Divider(
-                              height: 1,
-                              indent: 34,
-                              color: theme.colorScheme.outlineVariant),
-                        ),
-                        _EndpointTile(
-                          label: 'To',
-                          location: state.destination,
-                          icon: Icons.flag,
-                          color: const Color(0xFFE53935),
-                          onTap: () => _pick(context, isSource: false),
-                        ),
-                      ],
+              Container(
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.42),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        children: [
+                          _EndpointTile(
+                            label: 'From',
+                            location: state.source,
+                            icon: Icons.trip_origin,
+                            color: const Color(0xFF18A558),
+                            onTap: () => onPick(context, isSource: true),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Divider(
+                                height: 1,
+                                indent: 34,
+                                color: colorScheme.outlineVariant),
+                          ),
+                          _EndpointTile(
+                            label: 'To',
+                            location: state.destination,
+                            icon: Icons.flag_rounded,
+                            color: const Color(0xFFE0453F),
+                            onTap: () => onPick(context, isSource: false),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Swap',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.swap_vert),
-                    onPressed: state.swapEndpoints,
-                  ),
-                ],
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: IconButton(
+                        tooltip: 'Swap',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.swap_vert_rounded, size: 20),
+                        onPressed: state.swapEndpoints,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               // Full-width toggle: on a 320 dp screen the labels need the row to
               // themselves, so the Route button moves down to the status row.
               SizedBox(
@@ -160,10 +277,15 @@ class _SearchPanel extends StatelessWidget {
                 child: SegmentedButton<RouteAlgorithm>(
                   showSelectedIcon: false,
                   expandedInsets: EdgeInsets.zero,
-                  style: const ButtonStyle(
+                  style: ButtonStyle(
                     visualDensity: VisualDensity.compact,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 13)),
+                    textStyle: const WidgetStatePropertyAll(
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    shape: WidgetStatePropertyAll(
+                      RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
                   ),
                   segments: const [
                     ButtonSegment<RouteAlgorithm>(
@@ -183,16 +305,20 @@ class _SearchPanel extends StatelessWidget {
                   },
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Row(
                 children: [
-                  Icon(Icons.layers_outlined,
-                      size: 14, color: theme.colorScheme.outline),
+                  if (state.offline)
+                    const _DataSourcePill(offline: true)
+                  else
+                    Icon(Icons.layers_outlined,
+                        size: 14, color: colorScheme.outline),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       state.viewerStatus,
-                      style: theme.textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: colorScheme.outline),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -204,9 +330,10 @@ class _SearchPanel extends StatelessWidget {
                         : null,
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      minimumSize: const Size(0, 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      textStyle: const TextStyle(fontSize: 13),
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      textStyle: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w700),
                     ),
                     child: state.loadingRoute
                         ? const SizedBox(
@@ -228,7 +355,7 @@ class _SearchPanel extends StatelessWidget {
 
 /// One-row panel used when a route is shown, so the 3D path is not covered.
 class _CompactPanel extends StatelessWidget {
-  const _CompactPanel({required this.state});
+  const _CompactPanel({super.key, required this.state});
 
   final NavigationState state;
 
@@ -237,52 +364,70 @@ class _CompactPanel extends StatelessWidget {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-      child: Material(
-        elevation: 8,
-        color: theme.colorScheme.surface.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(20),
-        shadowColor: Colors.black26,
-        child: InkWell(
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(20),
-          onTap: () => state.setCompactPanel(false),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-            child: Row(
-              children: [
-                const Icon(Icons.trip_origin,
-                    size: 16, color: Color(0xFF18A558)),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    state.source?.name ?? 'Start',
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+          border: Border.all(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.08),
+              blurRadius: 18,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => state.setCompactPanel(false),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.trip_origin,
+                      size: 16, color: Color(0xFF18A558)),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      state.source?.name ?? 'Start',
+                      style: theme.textTheme.bodyMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4),
-                  child: Icon(Icons.arrow_forward, size: 14),
-                ),
-                const Icon(Icons.flag, size: 16, color: Color(0xFFE53935)),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    state.destination?.name ?? 'Destination',
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4),
+                    child: Icon(Icons.arrow_forward_rounded, size: 14),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Change locations',
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.edit_location_alt_outlined, size: 20),
-                  onPressed: () => state.setCompactPanel(false),
-                ),
-              ],
+                  const Icon(Icons.flag_rounded,
+                      size: 16, color: Color(0xFFE0453F)),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      state.destination?.name ?? 'Destination',
+                      style: theme.textTheme.bodyMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (state.offline) ...<Widget>[
+                    const SizedBox(width: 6),
+                    const _DataSourcePill(offline: true),
+                  ],
+                  IconButton(
+                    tooltip: 'Change locations',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.edit_location_alt_outlined, size: 20),
+                    onPressed: () => state.setCompactPanel(false),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -313,7 +458,7 @@ class _EndpointTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
         child: Row(
           children: [
             Icon(icon, size: 18, color: color),
@@ -322,7 +467,15 @@ class _EndpointTile extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label, style: theme.textTheme.bodySmall),
+                  Text(
+                    label.toUpperCase(),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.outline,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
                   Text(
                     location?.name ?? 'Tap to choose',
                     style: theme.textTheme.bodyLarge?.copyWith(
@@ -337,7 +490,7 @@ class _EndpointTile extends StatelessWidget {
                 ],
               ),
             ),
-            Icon(Icons.expand_more,
+            Icon(Icons.expand_more_rounded,
                 size: 18, color: theme.colorScheme.outline),
           ],
         ),
